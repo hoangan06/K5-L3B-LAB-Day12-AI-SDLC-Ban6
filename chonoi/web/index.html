@@ -6,8 +6,8 @@
 <title>Quán Ăn Chợ Nổi — chơi thử</title>
 <link rel="icon" href="data:,">
 <style>
-  html, body { margin: 0; height: 100%; background: #10161c; color: #e8eef2; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
-  canvas { display: block; width: 100vw; height: 100vh; }
+  html, body { margin: 0; height: 100%; background: #10161c; color: #e8eef2; font: 18px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; image-rendering: pixelated; }
 </style>
 </head>
 <body>
@@ -16,7 +16,7 @@
 "use strict";
 /*
  * Client chơi trực tiếp (starter). CHỈ ĐỌC snapshot từ GET /state và gửi phím qua POST /input.
- * Trường nào snapshot chưa có thì bỏ qua (nhóm viết luật tới đâu, hình hiện tới đó). Hình khối tạm, thay bằng đồ họa của nhóm.
+ * Trường nào snapshot chưa có thì bỏ qua (nhóm viết luật tới đâu, hình hiện tới đó). Đồ họa pixel-art vẽ bằng mã (không dùng ảnh/phông ngoài).
  * Phím: WASD / mũi tên = di chuyển · E = interact · Space = catch · R = chơi lại.
  */
 const cv = document.getElementById("c");
@@ -82,7 +82,16 @@ async function poll() {
 }
 poll();
 
-// ---------- vẽ ----------
+
+// ---------- vẽ: pixel-art ----------
+// Cảnh vẽ vào canvas nhỏ BW×BH (từng pixel là một ô), rồi phóng to theo số nguyên, không làm mịn.
+// Chữ HUD vẽ trên lớp độ phân giải đầy đủ (>= 18 px CSS) để dễ đọc.
+const BW = 400, BH = 225;
+const buf = document.createElement("canvas"); buf.width = BW; buf.height = BH;
+const b = buf.getContext("2d");
+let sc = 3, dpr = 1, vx = 0, vy = 0, FS = 18;   // sc: hệ số phóng; FS: cỡ chữ (px thiết bị)
+const TICK = () => (snap && snap.tick) || 0;
+
 const KIND_COLOR = { ca_loc: "#7c9a52", ca_linh: "#d6e6f2", ca_keo: "#d9a066", bong_dien_dien: "#f2c230", bong_sung: "#e8799c", keo_neo: "#8fcf6b" };
 const KIND_NAME = { ca_loc: "cá lóc", ca_linh: "cá linh", ca_keo: "cá kèo", bong_dien_dien: "điên điển", bong_sung: "bông súng", keo_neo: "kèo nèo" };
 const kc = (k) => KIND_COLOR[k] || "#bbbbbb";
@@ -90,131 +99,286 @@ const DISH_NAME = { ca_loc_nuong_trui: "Cá lóc nướng trui", goi_bong_sung: 
 const STOVE_LABEL = { idle: "Trống", cooking: "Đang nấu", ready: "Đã chín" };
 const dishName = (id) => DISH_NAME[id] || id;
 
+// --- sprite: mảng chuỗi + bảng màu, '.' là trong suốt ---
+function spr(c, rows, pal, x, y, k = 1, flip = false) {
+  for (let j = 0; j < rows.length; j++) {
+    const r = rows[j], w = r.length;
+    for (let i = 0; i < w; i++) {
+      const ch = r[i];
+      if (ch === "." || !pal[ch]) continue;
+      c.fillStyle = pal[ch];
+      c.fillRect(Math.round(x + (flip ? w - 1 - i : i) * k), Math.round(y + j * k), k, k);
+    }
+  }
+}
+const R = (c, x, y, w, h, col) => { c.fillStyle = col; c.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+
+const UT = [ // Út Sen nhìn ngang: khăn rằn, kính lặn tự chế, áo bà ba, giỏ lưới sau lưng
+  "..RWRWR..", ".RWRWRWR.", ".kSCGGS..", ".kSSSSS..", "..SSSS...", "..RWRW...",
+  "KBBBBBB..", "KKBBBBBS.", "KKBBBBB..", "..PPPPP..", "..PP.PP..", "..SS.SS.."];
+const UT2 = UT.slice(0, 10).concat([".PP..PP..", ".SS..SS.."]);
+const UT_PAL = { R: "#c8362d", W: "#f1e6d2", k: "#2a1a14", S: "#e0a878", C: "#bfeaf0", G: "#3b6d78", B: "#2e5f66", P: "#1f2f3a", K: "#a8743a" };
+const FISH = ["t..aaa...", "ttaaaaaa.", "ttaaaaaea", "t.aaaaaa.", "...aa...."];
+const FISH_LOC = ["t.....aaa..", "ttaaaaaaaaa", "ttaaaaaaaea", "t.dddddddd."];   // cá lóc dài, thân tối
+const HEART = [".rr.rr.", "rrrrrrr", "rrrrrrr", ".rrrrr.", "..rrr..", "...r..."];
+const LILY = [".g.ppp.g.", "gggpPpggg", ".ggggggg."];                              // bông súng: lá + hoa hồng
+const DIEN = ["y..y.y...", ".yyyyyy..", "..yy.yy..", "..g..g...", "..g..g...", "..gg.g..."]; // điên điển
+const MONSTER = ["..uuuuuu..", ".uuuuuuuu.", "uuWuuuuWuu", "uuKuuuuKuu", "uuuuuuuuuu", "uuWuWuWuuu", ".u.u..u.u."];
+const HOUSE = ["....rrrrrr....", "..rrrrrrrrrr..", ".rrrrrrrrrrrr.", "rrrrrrrrrrrrrr", ".wwwwwwwwwwww.", ".wwDDwwwwWWww.", ".wwDDwwwwWWww.", ".wwDDwwwwwwww.", "ww..........ww"];
+const HOUSE_PAL = { r: "#9a7a3c", w: "#7a5634", D: "#2a1a10", W: "#f2c25b" };
+const DISH_SPR = {
+  ca_loc_nuong_trui: [".bbbbbb..", "bbggggbbt", ".bbbbbb..", "..lll...."],
+  goi_bong_sung: ["..p.p.p..", ".ppgpgpp.", ".wwwwwww.", "..wwwww.."],
+  lau_ca_linh_dien_dien: ["..s.s....", ".ooooooo.", "oyyfyyyyo", ".ooooooo."],
+};
+const DISH_PAL = { b: "#8a5a2e", g: "#e8b86a", t: "#6b4423", l: "#6aa04a", p: "#e8799c", w: "#f1e6d2", s: "#d8d0c8", o: "#a8452c", y: "#f2c230", f: "#d6e6f2" };
+
+function disc(c, cx, cy, r, col) { // đĩa pixel
+  c.fillStyle = col;
+  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) if (x * x + y * y <= r * r + r * 0.6) c.fillRect(Math.round(cx + x), Math.round(cy + y), 1, 1);
+}
+function ring(c, cx, cy, r, col) { // vòng chấm
+  c.fillStyle = col;
+  for (let a = 0; a < 360; a += 5) { const t = (a * Math.PI) / 180; c.fillRect(Math.round(cx + Math.cos(t) * r), Math.round(cy + Math.sin(t) * r), 1, 1); }
+}
+function nipa(c, x, y, h, tick) { // dừa nước: tàu lá xòe từ gốc
+  for (const a of [-62, -38, -14, 12, 36, 60]) {
+    const th = (a * Math.PI) / 180, sway = Math.sin(tick / 50 + x) * 0.04;
+    for (let t = 0; t <= h; t++) {
+      const px = x + Math.sin(th + sway) * t, py = y - Math.cos(th) * t * 0.9 + (t / h) * (t / h) * h * 0.25;
+      c.fillStyle = t > h * 0.7 ? "#7fa24a" : "#3d6b34"; c.fillRect(Math.round(px), Math.round(py), 1, 1);
+      if (t % 3 === 0) { c.fillStyle = "#2a4d2a"; c.fillRect(Math.round(px), Math.round(py + 1), 1, 1); }
+    }
+  }
+}
+function dish(c, id, x, y, k) { const r = DISH_SPR[id]; if (r) spr(c, r, DISH_PAL, x, y, k); else R(c, x, y, 5 * k, 3 * k, "#ddd"); }
+
+// --- chữ + khung HUD (độ phân giải đầy đủ) ---
 function fit() {
-  const dpr = window.devicePixelRatio || 1;
-  const w = innerWidth, h = innerHeight;
-  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return [w, h];
+  dpr = window.devicePixelRatio || 1;
+  const W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  sc = Math.max(1, Math.floor(Math.min(W / BW, H / BH)));
+  vx = Math.floor((W - BW * sc) / 2); vy = Math.floor((H - BH * sc) / 2);
+  FS = Math.max(Math.round(18 * dpr), 6 * sc);        // >= 18 px CSS
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  return [W, H];
 }
-function text(s, x, y, o = {}) {
-  ctx.font = (o.size || 14) + "px system-ui, sans-serif";
-  ctx.fillStyle = o.color || "#e8eef2";
-  ctx.textAlign = o.align || "left";
-  ctx.textBaseline = o.base || "alphabetic";
-  ctx.fillText(s, x, y);
+const FONT = '"Courier New", ui-monospace, Menlo, Consolas, monospace';
+function setFont(m) { ctx.font = "bold " + Math.round(FS * (m || 1)) + "px " + FONT; }
+function tw(s, m) { setFont(m); return ctx.measureText(s).width; }
+function text(s, x, y, o = {}) {   // x, y theo px thiết bị
+  setFont(o.size);
+  ctx.textAlign = o.align || "left"; ctx.textBaseline = o.base || "middle";
+  ctx.lineJoin = "round"; ctx.lineWidth = Math.max(3, FS / 5); ctx.strokeStyle = "#1b1008";
+  ctx.strokeText(s, x, y);
+  ctx.fillStyle = o.color || "#f6ecd8"; ctx.fillText(s, x, y);
 }
-function bar(x, y, w, h, frac, color, label) {
-  ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = color; ctx.fillRect(x, y, w * Math.max(0, Math.min(1, frac)), h);
-  ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.strokeRect(x + .5, y + .5, w - 1, h - 1);
-  if (label) text(label, x + w / 2, y + h - 3, { size: 11, align: "center" });
+const SX = (bx) => vx + bx * sc, SY = (by) => vy + by * sc;   // toạ độ buffer -> màn hình
+function panel(x, y, w, h) {
+  const t = Math.max(2, sc);
+  ctx.fillStyle = "#e0a85a"; ctx.fillRect(x - t, y - t, w + 2 * t, h + 2 * t);
+  ctx.fillStyle = "rgba(34,20,12,.88)"; ctx.fillRect(x, y, w, h);
+}
+function pbar(x, y, w, h, frac, color, bg) {
+  const t = Math.max(2, Math.round(sc * 0.7));
+  ctx.fillStyle = "#1b1008"; ctx.fillRect(x - t, y - t, w + 2 * t, h + 2 * t);
+  ctx.fillStyle = bg || "#4a3a2e"; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color; ctx.fillRect(x, y, Math.round(w * Math.max(0, Math.min(1, frac))), h);
 }
 function fmtTime(ticks) {
   const s = Math.ceil(ticks / 60);
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
 function brief(d) {
-  try { const s = JSON.stringify(d); return s.length > 60 ? s.slice(0, 57) + "…" : s; } catch (e) { return ""; }
+  try { const s = JSON.stringify(d); return s.length > 40 ? s.slice(0, 37) + "…" : s; } catch (e) { return ""; }
 }
-function eventLog(w, h) {
-  const ev = (snap.events || []).slice(-6);
-  ev.forEach((e, i) => text(`t${e.tick} ${e.name} ${brief(e.data)}`, w - 10, h - 70 - (ev.length - 1 - i) * 15, { size: 11, align: "right", color: "rgba(232,238,242,.75)" }));
+const blink = (period) => Math.floor(TICK() / (period || 15)) % 2 === 0;
+
+function eventLog() { // mờ, góc dưới phải, chỉ 3 dòng, nằm trên thanh dưới
+  const ev = (snap.events || []).slice(-3);
+  ev.forEach((e, i) => text(`t${e.tick} ${e.name} ${brief(e.data)}`, SX(BW) - 8 * sc, SY(BH) - FS * 6.2 - (ev.length - 1 - i) * FS * 1.1, { align: "right", color: "rgba(246,236,216,.45)", size: 0.9 }));
 }
-function overlay(w, h) {
-  if (offline) text("Mất kết nối tới máy chủ (đã tắt chưa?)", w / 2, 30, { align: "center", color: "#ff8a80", size: 16 });
-  if (snap.error) text("Luật của nhóm báo lỗi — xem terminal. R để chơi lại.", w / 2, 52, { align: "center", color: "#ff8a80", size: 15 });
+function overlay(W, H) {
+  if (offline) text("Mất kết nối tới máy chủ (đã tắt chưa?)", W / 2, vy + FS * 4.5, { align: "center", color: "#ff8a80" });
+  if (snap.error) text("Luật của nhóm báo lỗi — xem terminal. R để chơi lại.", W / 2, vy + FS * 6, { align: "center", color: "#ff8a80" });
   if (snap.finished) {
-    ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(w / 2 - 190, h / 2 - 50, 380, 100);
-    text("Buổi " + (snap.mode === "gather" ? "sáng" : "tối") + " kết thúc: " + (snap.reason || ""), w / 2, h / 2 - 12, { align: "center", size: 20 });
-    text("Nhấn R để chơi lại", w / 2, h / 2 + 20, { align: "center", color: "#cfd8dc" });
+    const pw = FS * 24, ph = FS * 4.5, px = W / 2 - pw / 2, py = H / 2 - ph / 2;
+    panel(px, py, pw, ph);
+    text("Buổi " + (snap.mode === "gather" ? "sáng" : "tối") + " kết thúc: " + (snap.reason || ""), W / 2, py + ph * 0.33, { align: "center", size: 1.2 });
+    text("Nhấn R để chơi lại", W / 2, py + ph * 0.72, { align: "center", color: "#cfd8dc" });
   }
 }
 
-// ----- cảnh GATHER: nhìn ngang, x sang phải, d xuống -----
-function drawGather(w, h) {
+// ======================= GATHER: mặt cắt ngang, buổi bình minh =======================
+const WATER_BANDS = ["#a47c52", "#93704b", "#7d5b3d", "#684a33", "#53392a", "#412e23"];
+function drawGather() {
   const meta = snap.meta || {};
-  const b = meta.bounds || { x: [0, 100], d: [0, 30] };
-  const X = b.x[1], D = b.d[1], SKY = 6;
-  const top = 64, bottom = 68;
-  const s = Math.max(1, Math.min((w - 20) / (X + 4), (h - top - bottom) / (D + SKY + 1)));
-  const ox = (w - s * (X + 4)) / 2 + 2 * s, oy = top + SKY * s;
-  const sx = (x) => ox + x * s, sy = (d) => oy + d * s;
-  // trời + nước
-  ctx.fillStyle = "#cfeaf5"; ctx.fillRect(0, top, w, SKY * s);
-  const g = ctx.createLinearGradient(0, oy, 0, sy(D));
-  g.addColorStop(0, "#49b0dc"); g.addColorStop(1, "#08243f");
-  ctx.fillStyle = g; ctx.fillRect(sx(0), oy, X * s, D * s);
-  ctx.strokeStyle = "#e9f7ff"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(sx(0), oy); ctx.lineTo(sx(X), oy); ctx.stroke();
+  const bd = meta.bounds || { x: [0, 100], d: [0, 30] };
+  const X = bd.x[1], D = bd.d[1], tick = TICK();
+  const s = Math.min((BW - 20) / X, (BH - 66 - 30) / D);
+  const ox = Math.round((BW - s * X) / 2), y0 = 62;
+  const sx = (x) => ox + x * s, sy = (d) => y0 + d * s;
+  const yb = Math.round(sy(D));
+  // trời bình minh (dải màu) + mặt trời thấp
+  ["#f2a9a0", "#f6b9a6", "#f9cdb0", "#fbdcba", "#fde8c8"].forEach((col, i) => R(b, 0, i * 13, BW, 14, col));
+  disc(b, 300, y0 - 4, 14, "#fff1c4"); disc(b, 300, y0 - 4, 10, "#ffe08a");
+  R(b, 60, 26, 36, 3, "#fbe6dc"); R(b, 70, 23, 20, 3, "#fbe6dc"); R(b, 200, 38, 44, 3, "#fbe6dc"); R(b, 212, 35, 22, 3, "#fbe6dc");
+  // bờ xa: dừa nước + nhà sàn
+  R(b, 0, y0 - 6, BW, 7, "#4c6b3a");
+  for (let x = 6; x < BW; x += 23) nipa(b, x, y0 - 4, 11 + ((x * 7) % 5), tick);
+  spr(b, HOUSE, HOUSE_PAL, 318, y0 - 15, 2);
+  for (const px of [322, 328, 338, 344]) R(b, px, y0 - 1, 2, 6, "#5a3d24");
+  // nước phù sa: dải màu có dither
+  const bandH = Math.ceil((yb - y0) / WATER_BANDS.length);
+  WATER_BANDS.forEach((col, i) => {
+    R(b, 0, y0 + i * bandH, BW, bandH + 1, col);
+    if (i > 0) for (let x = (i % 2); x < BW; x += 2) R(b, x, y0 + i * bandH, 1, 1, WATER_BANDS[i - 1]);
+  });
+  // tia sáng hồng + hạt phù sa trôi
+  b.globalAlpha = 0.09;
+  for (const rx of [60, 150, 240, 330]) for (let t = 0; t < 40; t++) R(b, rx + t * 0.6, y0 + t, 18, 1, "#fff0d8");
+  b.globalAlpha = 0.35;
+  for (let i = 0; i < 60; i++) R(b, (i * 97 + tick * (0.1 + (i % 3) * 0.08)) % BW, y0 + 3 + ((i * 53) % Math.max(1, yb - y0 - 4)), 1, 1, "#d9b88c");
+  b.globalAlpha = 1;
+  // đáy phù sa
+  R(b, 0, yb, BW, BH - yb, "#2e2118");
+  for (let x = 0; x < BW; x += 3) R(b, x, yb + ((x * 13) % 3), 2, 1, "#4a3626");
+  for (let x = 14; x < BW; x += 47) { R(b, x, yb - 4, 1, 4, "#45663a"); R(b, x + 2, yb - 6, 1, 6, "#45663a"); }
   // vạch độ sâu
-  for (let d = 5; d <= D; d += 5) {
-    ctx.strokeStyle = "rgba(255,255,255,.08)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(sx(0), sy(d)); ctx.lineTo(sx(X), sy(d)); ctx.stroke();
-    text(d + " m", sx(0) + 4, sy(d) - 2, { size: 10, color: "rgba(255,255,255,.4)" });
-  }
-  // bến
-  const dp = meta.dock_pos || [2, 0], dr = meta.dock_radius || 3;
-  ctx.fillStyle = "#8d6e4b"; ctx.fillRect(sx(dp[0] - 1.5), sy(-0.7), 3 * s, 0.9 * s);
-  ctx.fillStyle = "#b9503a"; ctx.beginPath(); ctx.moveTo(sx(dp[0] - 1.8), sy(-0.7)); ctx.lineTo(sx(dp[0]), sy(-2.4)); ctx.lineTo(sx(dp[0] + 1.8), sy(-0.7)); ctx.fill();
-  ctx.strokeStyle = "rgba(255,230,150,.7)"; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.arc(sx(dp[0]), sy(dp[1]), dr * s, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-  text("Bến (E)", sx(dp[0]), sy(-2.8), { size: 11, align: "center", color: "#5a3a22" });
+  for (let d = 5; d <= D; d += 5) for (let x = 0; x < BW; x += 8) R(b, ox + x, sy(d), 3, 1, "rgba(255,240,216,.16)");
+  // bến (sàn gỗ + trụ + chòi)
+  const dp = meta.dock_pos || [2, 0];
+  const dx = Math.round(sx(dp[0]));
+  R(b, dx - 12, y0 - 3, 24, 3, "#8d6a40"); R(b, dx - 12, y0 - 3, 24, 1, "#b88b55");
+  for (const px of [dx - 10, dx + 8]) R(b, px, y0, 2, 14, "#4a3220");
+  R(b, dx - 8, y0 - 12, 14, 9, "#7a5634"); R(b, dx - 10, y0 - 15, 18, 4, "#b8523c"); R(b, dx - 6, y0 - 9, 4, 6, "#2a1a10");
   // nút hái
   (snap.nodes || []).forEach((n) => {
-    const ready = n.ready !== false;
-    ctx.globalAlpha = ready ? 1 : 0.35;
-    ctx.fillStyle = kc(n.kind); ctx.beginPath(); ctx.ellipse(sx(n.pos[0]), sy(n.pos[1]) - 0.1 * s, 0.9 * s, 0.4 * s, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.globalAlpha = 1;
-    text(n.id, sx(n.pos[0]), sy(n.pos[1]) - 0.7 * s, { size: 10, align: "center", color: "#234" });
-    if (!ready && n.regrow_ticks) text(Math.ceil(n.regrow_ticks / 60) + "s", sx(n.pos[0]), sy(n.pos[1]) + 1.1 * s, { size: 10, align: "center", color: "#fff" });
+    const ready = n.ready !== false && !(n.regrow_ticks > 0);
+    const x = Math.round(sx(n.pos[0])), y = Math.round(sy(n.pos[1]));
+    b.globalAlpha = ready ? 1 : 0.4;
+    if (n.kind === "bong_sung") spr(b, LILY, { g: "#4c8a3c", p: "#f09ac0", P: "#fff0f4" }, x - 9, y - 6, 2);
+    else if (n.kind === "bong_dien_dien") spr(b, DIEN, { y: "#f5c928", g: "#5a9a3c" }, x - 9, y - 11, 2);
+    else R(b, x - 4, y - 2, 8, 3, kc(n.kind));
+    b.globalAlpha = 1;
   });
   // đàn cá
   (snap.fish || []).forEach((f) => {
-    ctx.save(); ctx.translate(sx(f.pos[0]), sy(f.pos[1])); ctx.rotate(((f.heading_deg || 0) * Math.PI) / 180);
-    ctx.fillStyle = kc(f.kind);
-    ctx.beginPath(); ctx.ellipse(0, 0, 0.9 * s, 0.45 * s, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(-0.8 * s, 0); ctx.lineTo(-1.4 * s, -0.4 * s); ctx.lineTo(-1.4 * s, 0.4 * s); ctx.fill();
-    ctx.restore();
-    text(f.id, sx(f.pos[0]), sy(f.pos[1]) - 0.7 * s, { size: 10, align: "center", color: "rgba(255,255,255,.8)" });
+    const x = Math.round(sx(f.pos[0])), y = Math.round(sy(f.pos[1]));
+    const left = Math.cos(((f.heading_deg || 0) * Math.PI) / 180) < 0;
+    const col = kc(f.kind), dark = f.kind === "ca_loc" ? "#4c6330" : "#9fb4c4";
+    const pal = { a: col, t: dark, d: dark, e: "#1b1008" };
+    if (f.kind === "ca_loc") spr(b, FISH_LOC, pal, x - 11, y - 4, 2, left);
+    else { spr(b, FISH, pal, x - 9, y - 5, 2, left); spr(b, FISH, pal, x - 3, y + 6, 1, left); }
   });
-  // người chơi
+  // thủy quái (Phase 2; có thể chưa có)
+  (snap.monsters || []).forEach((m) => { if (m && m.pos) spr(b, MONSTER, { u: "#7a3fb0", W: "#f6ecd8", K: "#1b1008" }, Math.round(sx(m.pos[0])) - 10, Math.round(sy(m.pos[1])) - 7 + Math.round(Math.sin(tick / 9)), 2); });
+  // Út Sen
   const p = snap.player;
-  if (p) {
-    const px = sx(p.pos[0]), py = sy(p.pos[1]);
+  if (p && p.pos) {
+    const px = Math.round(sx(p.pos[0])), py = Math.round(sy(p.pos[1]));
     const underwater = p.at_surface === undefined ? p.pos[1] > 0.5 : !p.at_surface;
-    if (meta.catch_radius && underwater) { ctx.strokeStyle = "rgba(255,255,255,.25)"; ctx.beginPath(); ctx.arc(px, py, meta.catch_radius * s, 0, Math.PI * 2); ctx.stroke(); }
-    if (meta.interact_radius && !underwater) { ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.beginPath(); ctx.arc(px, py, meta.interact_radius * s, 0, Math.PI * 2); ctx.stroke(); }
-    if (!(p.invuln_ticks > 0 && Math.floor(snap.tick / 5) % 2)) {
-      ctx.fillStyle = "#ff8a3d"; ctx.beginPath(); ctx.arc(px, py, 0.6 * s, 0, Math.PI * 2); ctx.fill();
-      const a = ((p.heading_deg || 0) * Math.PI) / 180;
-      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + Math.cos(a) * 0.9 * s, py + Math.sin(a) * 0.9 * s); ctx.stroke();
+    if (meta.catch_radius && underwater) ring(b, px, py, meta.catch_radius * s, "rgba(255,240,216,.45)");
+    if (meta.interact_radius && !underwater) ring(b, px, py, meta.interact_radius * s, "rgba(255,240,216,.55)");
+    if (underwater) { b.globalAlpha = 0.7; for (let i = 0; i < 3; i++) { const t = ((tick / 2 + i * 12) % 36); R(b, px + 6 + (i % 2) * 3, py - 14 - t, 1, 1, "#e8f6f8"); } b.globalAlpha = 1; }
+    if (!(p.invuln_ticks > 0 && Math.floor(tick / 5) % 2)) {
+      const left = Math.cos(((p.heading_deg || 0) * Math.PI) / 180) < 0;
+      const moving = p.vel && (Math.abs(p.vel[0]) + Math.abs(p.vel[1]) > 0.1);
+      spr(b, moving && Math.floor(tick / 8) % 2 ? UT2 : UT, UT_PAL, px - 9, py - (underwater ? 12 : 22), 2, left);
     }
   }
-  // HUD trên
-  text("⏱ " + fmtTime(snap.time_left_ticks), 14, 28, { size: 20 });
-  if (p && p.oxygen_ticks !== undefined && p.oxygen_max_ticks) {
-    const low = p.oxygen_ticks < p.oxygen_max_ticks * 0.25;
-    bar(110, 12, 220, 18, p.oxygen_ticks / p.oxygen_max_ticks, low ? "#ef5350" : "#4fc3f7", "Oxy " + Math.ceil(p.oxygen_ticks / 60) + "s");
-  }
-  if (p && p.hp !== undefined && p.hp_max) {
-    let hs = "";
-    for (let i = 0; i < p.hp_max; i++) hs += i < p.hp ? "♥" : "♡";
-    text(hs, 345, 29, { size: 22, color: "#ff6b81" });
-  }
-  if (p && p.pos) text(`x ${p.pos[0].toFixed(1)}  d ${p.pos[1].toFixed(1)}`, 14, 52, { size: 12, color: "#9fb3c0" });
-  if (p && p.catch_cd_ticks > 0) text("hồi chiêu bắt " + (p.catch_cd_ticks / 60).toFixed(1) + "s", 150, 52, { size: 12, color: "#9fb3c0" });
-  // giỏ (khoang) dưới
-  if (snap.hold && snap.hold_capacity) {
-    const cap = snap.hold_capacity, sz = Math.min(30, (w - 260) / cap - 4), y0 = h - bottom + 8;
-    for (let i = 0; i < cap; i++) {
-      const x0 = 14 + i * (sz + 4);
-      ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.fillRect(x0, y0, sz, sz);
-      if (snap.hold[i]) { ctx.fillStyle = kc(snap.hold[i]); ctx.fillRect(x0 + 3, y0 + 3, sz - 6, sz - 6); }
-    }
-    const names = {}; snap.hold.forEach((k) => (names[k] = (names[k] || 0) + 1));
-    text("Giỏ " + snap.hold.length + "/" + cap + "  " + Object.keys(names).map((k) => (KIND_NAME[k] || k) + "×" + names[k]).join(", "), 14, y0 + sz + 16, { size: 12, color: "#cfd8dc" });
-  }
-  text("WASD/mũi tên bơi · E hái / cập bến · Space bắt cá · R chơi lại", w - 10, h - 14, { size: 12, align: "right", color: "#9fb3c0" });
+  // mặt nước gợn
+  for (let x = 0; x < BW; x += 6) { const o = Math.round(Math.sin((x + tick * 0.6) / 7)); R(b, x, y0 + o, 4, 1, "#f7dfc4"); }
 }
 
+function hudGather() {
+  const meta = snap.meta || {}, p = snap.player;
+  const pad = 5 * sc, vw = BW * sc;
+  // --- thanh trên ---
+  const ph = Math.round(FS * 1.9), py = vy + 3 * sc;
+  panel(vx + 3 * sc, py, vw - 6 * sc, ph);
+  const cy = py + ph / 2;
+  let x = vx + 3 * sc + pad;
+  if (p && p.hp !== undefined && p.hp_max) {
+    text("Máu", x, cy); x += tw("Máu ");
+    const k = Math.max(2, Math.round(FS / 6));
+    for (let i = 0; i < p.hp_max; i++) { spr(ctx, HEART, { r: i < p.hp ? "#ff5a6e" : "#5a3a40" }, x, cy - 3 * k, k); x += 8 * k; }
+    x += FS * 0.8;
+  }
+  if (p && p.oxygen_ticks !== undefined && p.oxygen_max_ticks) {
+    const frac = p.oxygen_ticks / p.oxygen_max_ticks, low = frac < 0.25;
+    const col = low ? (blink(8) ? "#ff4a3d" : "#7a2a22") : "#5ec8e8";
+    text("Oxy", x, cy); x += tw("Oxy ");
+    const bw = FS * 7;
+    pbar(x, cy - FS * 0.4, bw, FS * 0.8, frac, col);
+    text(Math.ceil(p.oxygen_ticks / 60) + "s", x + bw + FS * 0.4, cy, { color: low ? "#ff9a8a" : "#f6ecd8" });
+    x += bw + tw("00s ") + FS * 0.6;
+  }
+  const tl = snap.time_left_ticks;
+  if (tl !== undefined) {
+    const urgent = tl <= 1800;
+    text("Giờ " + fmtTime(tl), x, cy, { color: urgent ? (blink(20) ? "#ff5a4a" : "#ffd24a") : "#f6ecd8" });
+    x += tw("Giờ 0:00") + FS * 0.8;
+  }
+  if (p && p.pos) { text("Sâu " + p.pos[1].toFixed(1) + " m", x, cy, { color: "#9fd8e8" }); x += tw("Sâu 00.0 m") + FS * 0.8; }
+  if (p && p.catch_cd_ticks !== undefined) {
+    const cdMax = (meta.catch_cooldown_s || 0.5) * 60, ready = !(p.catch_cd_ticks > 0);
+    text("Bắt", x, cy); x += tw("Bắt ");
+    pbar(x, cy - FS * 0.3, FS * 4, FS * 0.6, ready ? 1 : 1 - p.catch_cd_ticks / cdMax, ready ? "#8fcf6b" : "#c8a24a");
+  }
+  // --- thanh dưới: giỏ theo loại ---
+  const bh = Math.round(FS * 2.0), by = vy + BH * sc - bh - 3 * sc;
+  panel(vx + 3 * sc, by, vw - 6 * sc, bh);
+  const byc = by + bh / 2;
+  x = vx + 3 * sc + pad;
+  if (snap.hold && snap.hold_capacity) {
+    text("Giỏ " + snap.hold.length + "/" + snap.hold_capacity, x, byc, { color: snap.hold.length >= snap.hold_capacity ? "#ffb04a" : "#f6ecd8" });
+    x += tw("Giỏ 00/00 ");
+    const cnt = {}; snap.hold.forEach((k) => (cnt[k] = (cnt[k] || 0) + 1));
+    const keys = Object.keys(cnt);
+    if (!keys.length) text("(trống)", x, byc, { color: "#a89880" });
+    keys.forEach((k) => {
+      ctx.fillStyle = "#1b1008"; ctx.fillRect(x - 2, byc - FS * 0.4 - 2, FS * 0.8 + 4, FS * 0.8 + 4);
+      ctx.fillStyle = kc(k); ctx.fillRect(x, byc - FS * 0.4, FS * 0.8, FS * 0.8);
+      x += FS * 1.1;
+      const t = (KIND_NAME[k] || k) + " ×" + cnt[k];
+      text(t, x, byc); x += tw(t) + FS * 0.8;
+    });
+  }
+  // --- gợi ý / trạng thái giữa màn hình ---
+  let hint = "";
+  if (p && p.pos) {
+    const underwater = p.at_surface === undefined ? p.pos[1] > 0.5 : !p.at_surface;
+    const dist = (a) => Math.hypot(a[0] - p.pos[0], a[1] - p.pos[1]);
+    const dp = meta.dock_pos || [2, 0];
+    if (!underwater && dist(dp) <= (meta.dock_radius || 3)) hint = "E: cập bến, giao giỏ";
+    else if (!underwater) {
+      const n = (snap.nodes || []).filter((n) => n.ready !== false && !(n.regrow_ticks > 0) && dist(n.pos) <= (meta.interact_radius || 2))[0];
+      if (n) hint = "E: hái " + (KIND_NAME[n.kind] || n.kind);
+    } else if (!(p.catch_cd_ticks > 0)) {
+      const f = (snap.fish || []).filter((f) => dist(f.pos) <= (meta.catch_radius || 2))[0];
+      if (f) hint = "Space: bắt " + (KIND_NAME[f.kind] || f.kind);
+    }
+  }
+  const midX = vx + vw / 2;
+  if (hint) { const hw = tw(hint) + FS * 1.2; panel(midX - hw / 2, by - FS * 3.9, hw, FS * 1.5); text(hint, midX, by - FS * 3.15, { align: "center", color: "#ffe08a" }); }
+  if (p && p.oxygen_ticks !== undefined && p.oxygen_ticks <= 0) text("Hết hơi!", midX, vy + FS * 6.2, { align: "center", size: 2, color: blink(8) ? "#ff4a3d" : "#ffb0a0" });
+  // thủy quái gần: viền tím (ngưỡng "gần" 12 m là ngưỡng hiển thị của client, không phải luật)
+  const monsters = snap.monsters || [];
+  if (p && p.pos && monsters.some((m) => m && m.pos && Math.hypot(m.pos[0] - p.pos[0], m.pos[1] - p.pos[1]) <= 12)) {
+    const t = Math.max(4, 3 * sc);
+    ctx.fillStyle = blink(10) ? "#b060ff" : "#7a3fb0";
+    ctx.fillRect(vx, vy, vw, t); ctx.fillRect(vx, vy + BH * sc - t, vw, t);
+    ctx.fillRect(vx, vy, t, BH * sc); ctx.fillRect(vx + vw - t, vy, t, BH * sc);
+    text("Thủy quái!", midX, vy + FS * 3.2, { align: "center", size: 1.6, color: "#d6a8ff" });
+  }
+  text("WASD bơi · E hái / cập bến · Space bắt cá · R chơi lại", vx + vw - 6 * sc, by - FS * 1.35, { align: "right", color: "rgba(246,236,216,.55)", size: 0.9 });
+}
+
+// ======================= QUÁN: nhìn từ trên xuống, buổi tối =======================
+const cookMax = {};   // tổng tick nấu = cook_ticks_left lớn nhất đã thấy (client suy ra, vì snapshot không có tổng)
 function availableStock(snapshot) {
   const stock = { ...snapshot.stock };
   for (const customer of snapshot.customers || []) {
@@ -222,78 +386,179 @@ function availableStock(snapshot) {
       stock[kind] = (stock[kind] ?? 0) - amount;
     }
   }
-  return Object.entries(stock)
-    .filter(([, amount]) => amount !== 0)
-    .map(([kind, amount]) => `${KIND_NAME[kind] || kind} ×${amount}`)
-    .join(", ");
+  return Object.entries(stock).filter(([, amount]) => amount !== 0);
 }
 
-// ----- cảnh QUÁN: nhìn từ trên xuống, x sang phải, z lên (bắc) -----
-function drawQuan(w, h) {
+function drawQuan() {
   const meta = snap.meta || {};
-  const b = meta.bounds || { x: [0, 16], z: [0, 10] };
-  const X = b.x[1], Z = b.z[1], top = 88, bottom = 40;
-  const s = Math.max(1, Math.min((w - 40) / X, (h - top - bottom) / Z));
-  const ox = (w - s * X) / 2, oy = top;
+  const bd = meta.bounds || { x: [0, 16], z: [0, 10] };
+  const X = bd.x[1], Z = bd.z[1], tick = TICK();
+  const s = Math.max(4, Math.floor(Math.min((BW - 16) / X, (BH - 26 - 40) / Z)));
+  const ox = Math.round((BW - s * X) / 2), oy = 26;
   const sx = (x) => ox + x * s, sy = (z) => oy + (Z - z) * s;
-  ctx.fillStyle = "#c9a36b"; ctx.fillRect(sx(0), sy(Z), X * s, Z * s);
-  ctx.strokeStyle = "#6b4a2b"; ctx.lineWidth = 4; ctx.strokeRect(sx(0), sy(Z), X * s, Z * s);
+  // trời hoàng hôn + nước phù sa xung quanh + dừa nước
+  ["#2a2448", "#4a3258", "#7a4258", "#b05a4a", "#d8804a"].forEach((col, i) => R(b, 0, i * 5, BW, 6, col));
+  R(b, 0, 24, BW, BH - 24, "#5a4130");
+  for (let i = 0; i < 90; i++) R(b, (i * 61 + tick * 0.15 * (1 + (i % 2))) % BW, 26 + ((i * 37) % (BH - 26)), 3, 1, i % 3 ? "#6d513b" : "#7a5b42");
+  for (let x = 4; x < BW; x += 31) nipa(b, x, 24, 10 + ((x * 5) % 4), tick);
+  // sàn nhà nổi: ván gỗ
+  const rx = sx(0), ry = sy(Z), rw = X * s, rh = Z * s;
+  R(b, rx - 5, ry - 5, rw + 10, rh + 10, "#3a2616");
+  for (let j = 0; j < rh; j += 8) {
+    R(b, rx, ry + j, rw, 7, (j / 8) % 2 ? "#c49a62" : "#b98f58");
+    R(b, rx, ry + j + 7, rw, 1, "#7a5634");
+    for (let i = ((j / 8) % 3) * 17 + 9; i < rw; i += 51) R(b, rx + i, ry + j, 1, 7, "#8a6640");
+  }
+  R(b, rx, ry, rw, 2, "#e0b878");
+  // lan can
+  for (let i = 0; i <= X; i += 2) { R(b, sx(i) - 1, ry - 7, 3, 5, "#5a3d24"); R(b, sx(i) - 1, ry + rh + 3, 3, 5, "#5a3d24"); }
+  R(b, rx, ry - 6, rw, 1, "#7a5634");
+  // đèn dây vàng
+  for (let i = 0; i <= 24; i++) {
+    const x = rx - 6 + i * ((rw + 12) / 24), y = 18 + Math.round(Math.sin((i / 24) * Math.PI) * 5);
+    R(b, x, y, 3, 1, "#3a2616");
+    if (i % 2 === 0) {
+      const on = (Math.floor(tick / 30) + i / 2) % 5 !== 0;
+      b.globalAlpha = 0.2; R(b, x - 3, y - 1, 9, 8, "#ffd35a");
+      b.globalAlpha = 0.35; R(b, x - 1, y, 5, 5, "#ffd35a"); b.globalAlpha = 1;
+      R(b, x, y + 1, 3, 3, on ? "#ffe680" : "#b08a3a");
+    }
+  }
   // bếp
+  const patMax = (meta.patience_s || 60) * 60;
+  const labels = [];   // nhãn chữ vẽ sau, trên lớp HUD
   (snap.stoves || []).forEach((st) => {
-    const x = sx(st.pos[0]), y = sy(st.pos[1]);
-    const col = st.state === "cooking" ? "#e8892b" : st.state === "ready" ? "#6fbf5a" : "#6d6d72";
-    ctx.fillStyle = col; ctx.fillRect(x - 0.8 * s, y - 0.8 * s, 1.6 * s, 1.6 * s);
-    if (st.dish) text(dishName(st.dish.dish_id), x, y - 0.8 * s - 7, { size: 13, align: "center", color: "#2a1a0a" });
-    const status = STOVE_LABEL[st.state] || st.state;
-    const timer = st.state === "cooking" ? ` · ${fmtTime(st.cook_ticks_left)}` : "";
-    text(`${st.id} · ${status}${timer}`, x, y + 0.8 * s + 16, { size: 13, align: "center", color: "#2a1a0a" });
+    const x = Math.round(sx(st.pos[0])), y = Math.round(sy(st.pos[1]));
+    R(b, x - 12, y - 11, 24, 22, "#3a2616");
+    R(b, x - 11, y - 10, 22, 20, "#7a4a2a"); R(b, x - 11, y - 10, 22, 2, "#9a6238"); R(b, x - 11, y + 8, 22, 2, "#5a3520");
+    const hot = st.state === "cooking", rdy = st.state === "ready";
+    disc(b, x, y, 7, "#1b1008");
+    disc(b, x, y, 6, hot ? "#e8802b" : rdy ? "#6fbf5a" : "#55565c");
+    if (hot) for (let i = 0; i < 4; i++) R(b, x - 5 + i * 3 + ((tick >> 3) + i) % 2, y + 8, 2, 2, "#ffd35a");
+    if (st.dish) dish(b, st.dish.dish_id, x - 9, y - 5, 2);
+    if (hot || rdy) {   // khói bếp
+      for (let i = 0; i < 4; i++) {
+        const t = ((tick / 2 + i * 15) % 60) / 60;
+        b.globalAlpha = 0.5 * (1 - t); R(b, x + Math.sin(t * 6 + i) * 4 - t * 2, y - 12 - t * 30, 3 + t * 4, 3 + t * 4, "#d8d0c8");
+      }
+      b.globalAlpha = 1;
+    }
+    const key = st.id + ":" + (st.dish ? st.dish.order_id || st.dish.dish_id : "");
+    if (hot) cookMax[key] = Math.max(cookMax[key] || 0, st.cook_ticks_left);
+    labels.push({ bx: x, by: y + 17, kind: "stove", st, key });
   });
   // bàn + khách
-  const patMax = (meta.patience_s || 60) * 60;
   const byTable = {};
   (snap.customers || []).forEach((c) => (byTable[c.table_id] = c));
   (snap.tables || []).forEach((tb) => {
-    ctx.fillStyle = "#8a5a2e"; ctx.beginPath(); ctx.arc(sx(tb.pos[0]), sy(tb.pos[1]), 0.9 * s, 0, Math.PI * 2); ctx.fill();
-    text(tb.id, sx(tb.pos[0]), sy(tb.pos[1]) + 4, { size: 12, align: "center", color: "#fff" });
+    const x = Math.round(sx(tb.pos[0])), y = Math.round(sy(tb.pos[1]));
+    R(b, x - 17, y - 2, 4, 4, "#4a3220"); R(b, x + 13, y - 2, 4, 4, "#4a3220"); // ghế đẩu
+    disc(b, x, y + 1, 14, "#4a2c14"); disc(b, x, y, 14, "#8a5a2e"); disc(b, x, y - 1, 11, "#a06e3a");
     const c = byTable[tb.id];
     if (c) {
-      const cx = sx(tb.pos[0]), cy = sy(tb.pos[1]) - 1.5 * s;
-      ctx.fillStyle = c.state === "eating" ? "#7bc67b" : "#f4b6c2"; ctx.beginPath(); ctx.arc(cx, cy, 0.55 * s, 0, Math.PI * 2); ctx.fill();
-      text(`${c.id} · ${dishName(c.dish_id)}`, cx, cy - 0.75 * s, { size: 13, align: "center", color: "#2a1a0a" });
-      if (c.state === "eating") {
-        text(`Đang ăn · ${fmtTime(c.eat_ticks_left)}`, cx, cy + 4, { size: 12, align: "center", color: "#2a1a0a" });
-      } else if (c.patience_ticks_left !== undefined) {
-        const width = Math.max(76, 1.7 * s);
-        bar(cx - width / 2, cy + 0.55 * s, width, 16, c.patience_ticks_left / patMax, "#9c4541", `Chờ ${fmtTime(c.patience_ticks_left)}`);
+      const cx = x, cy = y - 24, low = c.patience_ticks_left !== undefined && c.patience_ticks_left / patMax < 0.25;
+      const shirt = c.state === "eating" ? "#5aa860" : low && blink(10) ? "#e0453a" : "#e892a8";
+      R(b, cx - 6, cy + 1, 12, 7, shirt);
+      disc(b, cx, cy - 1, 5, "#e0a878");                                        // đầu
+      disc(b, cx, cy - 3, 6, "#e0c27a"); ring(b, cx, cy - 3, 3, "#b8964a");     // nón lá
+      if (c.state === "eating") dish(b, c.dish_id, x - 9, y - 3, 2);
+      labels.push({ bx: cx, by: cy - 11, kind: "cust", c, patMax, low });
+    }
+  });
+  // Út Sen nhìn từ trên: khăn rằn, giỏ sau lưng
+  const p = snap.player;
+  if (p && p.pos) {
+    const px = Math.round(sx(p.pos[0])), py = Math.round(sy(p.pos[1]));
+    if (meta.interact_radius) ring(b, px, py, meta.interact_radius * s, "rgba(255,240,216,.4)");
+    R(b, px - 5, py - 5, 10, 9, "#2e5f66");           // áo bà ba
+    R(b, px - 8, py - 3, 4, 7, "#a8743a");            // giỏ lưới
+    R(b, px + 4, py - 4, 2, 7, "#e0a878");
+    disc(b, px, py - 2, 5, "#c8362d");                // khăn rằn
+    for (const [dx, dy] of [[-2, -4], [0, -4], [2, -3], [-3, -2], [-1, -2], [1, -1], [-2, 0], [0, 0], [2, 0]]) R(b, px + dx, py + dy, 1, 1, "#f1e6d2");
+    if (snap.hand) dish(b, snap.hand.dish_id, px - 9, py - 17, 2);
+  }
+  // ánh đèn ấm
+  b.globalAlpha = 0.1; R(b, 0, 24, BW, BH - 24, "#ffb050"); b.globalAlpha = 1;
+  return labels;
+}
+
+function hudQuan(labels) {
+  const meta = snap.meta || {}, vw = BW * sc, pad = 5 * sc;
+  // --- thanh trên ---
+  const ph = Math.round(FS * 1.9), py = vy + 3 * sc;
+  panel(vx + 3 * sc, py, vw - 6 * sc, ph);
+  const cy = py + ph / 2;
+  let x = vx + 3 * sc + pad;
+  const tl = snap.time_left_ticks;
+  if (tl !== undefined) { text("Ca " + fmtTime(tl), x, cy, { color: tl <= 1800 ? (blink(20) ? "#ff5a4a" : "#ffd24a") : "#f6ecd8" }); x += tw("Ca 0:00") + FS * 0.9; }
+  const moneyTxt = "Tiền " + (snap.money ?? 0) + "k";
+  text(moneyTxt, x, cy, { color: "#ffe08a" }); x += tw(moneyTxt) + FS * 0.9;
+  const rep = snap.reputation ?? 0, repMax = meta.reputation_max || 5;
+  text("Uy tín " + rep.toFixed(1), x, cy); x += tw("Uy tín 0.0 ");
+  const k = Math.max(2, Math.round(FS / 6));
+  for (let i = 0; i < repMax; i++) { spr(ctx, HEART, { r: i + 0.5 <= rep ? "#ffc84a" : "#5a4a38" }, x, cy - 3 * k, k); x += 8 * k; }
+  x += FS * 0.6;
+  text("Điểm " + (snap.score ?? 0), x, cy);
+  // --- nhãn trong cảnh ---
+  labels.forEach((l) => {
+    const X0 = SX(l.bx), Y0 = SY(l.by);
+    if (l.kind === "stove") {
+      const st = l.st, col = st.state === "cooking" ? "#ffb04a" : st.state === "ready" ? "#9ae07a" : "#b8b8c0";
+      text(`${st.id} ${STOVE_LABEL[st.state] || st.state}${st.state === "cooking" ? " " + fmtTime(st.cook_ticks_left) : ""}`, X0, Y0 + FS * 0.2, { align: "center", color: col });
+      if (st.state === "cooking") {
+        const tot = cookMax[l.key] || st.cook_ticks_left || 1, w = FS * 5;
+        pbar(X0 - w / 2, Y0 + FS * 0.9, w, FS * 0.5, 1 - st.cook_ticks_left / tot, "#e8802b");
+      }
+      if (st.dish) text(dishName(st.dish.dish_id), X0, Y0 + (st.state === "cooking" ? FS * 2.1 : FS * 1.3), { align: "center", size: 0.9 });
+    } else {
+      const c = l.c;
+      text(dishName(c.dish_id), X0, Y0 - FS * 1.4, { align: "center", size: 0.9 });
+      if (c.state === "eating") text("Đang ăn " + fmtTime(c.eat_ticks_left), X0, Y0 - FS * 0.2, { align: "center", color: "#9ae07a" });
+      else if (c.patience_ticks_left !== undefined) {
+        const f = c.patience_ticks_left / l.patMax, w = FS * 6;
+        pbar(X0 - w / 2, Y0 - FS * 0.65, w, FS * 0.6, f, l.low ? (blink(8) ? "#ff4a3d" : "#a02a22") : f < 0.5 ? "#e0a030" : "#7ac058");
+        text("Chờ " + fmtTime(c.patience_ticks_left), X0, Y0 + FS * 0.35, { align: "center", color: l.low ? "#ff9a8a" : "#f6ecd8", size: 0.9 });
       }
     }
   });
-  // người chơi
-  const p = snap.player;
-  if (p) {
-    const px = sx(p.pos[0]), py = sy(p.pos[1]);
-    if (meta.interact_radius) { ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.arc(px, py, meta.interact_radius * s, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
-    ctx.fillStyle = "#ff8a3d"; ctx.beginPath(); ctx.arc(px, py, 0.5 * s, 0, Math.PI * 2); ctx.fill();
-  }
-  // HUD
-  text("⏱ " + fmtTime(snap.time_left_ticks), 14, 28, { size: 20 });
-  text(`Tiền ${snap.money ?? 0}k · uy tín ${(snap.reputation ?? 0).toFixed(1)} · điểm ${snap.score ?? 0}`, 110, 28, { size: 16 });
-  text("Kho khả dụng: " + (availableStock(snap) || "trống"), 14, 52, { size: 13, color: "#cfd8dc" });
-  const hand = snap.hand ? `${dishName(snap.hand.dish_id)} · ${snap.hand.order_id}` : "trống";
-  text("Đang cầm: " + hand, 14, 72, { size: 13, color: "#cfd8dc" });
-  text("WASD/mũi tên đi · E tương tác (bếp / bàn) · R chơi lại", w - 10, h - 14, { size: 12, align: "right", color: "#9fb3c0" });
+  // --- thanh dưới: kho + đang cầm ---
+  const bh = Math.round(FS * 3.3), by = vy + BH * sc - bh - 3 * sc;
+  panel(vx + 3 * sc, by, vw - 6 * sc, bh);
+  const r1 = by + bh * 0.27, r2 = by + bh * 0.73;
+  x = vx + 3 * sc + pad;
+  text("Kho khả dụng:", x, r1); x += tw("Kho khả dụng: ");
+  const stk = availableStock(snap);
+  if (!stk.length) text("trống", x, r1, { color: "#a89880" });
+  stk.forEach(([kind, amt]) => {
+    ctx.fillStyle = "#1b1008"; ctx.fillRect(x - 2, r1 - FS * 0.35 - 2, FS * 0.7 + 4, FS * 0.7 + 4);
+    ctx.fillStyle = kc(kind); ctx.fillRect(x, r1 - FS * 0.35, FS * 0.7, FS * 0.7); x += FS;
+    const t = (KIND_NAME[kind] || kind) + " ×" + amt; text(t, x, r1, { color: amt < 0 ? "#ff9a8a" : "#f6ecd8" }); x += tw(t) + FS * 0.7;
+  });
+  x = vx + 3 * sc + pad;
+  text("Đang cầm:", x, r2); x += tw("Đang cầm: ");
+  if (snap.hand) {
+    const kk = Math.max(2, Math.round(FS / 8));
+    dish(ctx, snap.hand.dish_id, x, r2 - 2 * kk, kk); x += 10 * kk;
+    text(`${dishName(snap.hand.dish_id)} (${snap.hand.order_id})`, x, r2, { color: "#ffe08a" });
+  } else text("trống", x, r2, { color: "#a89880" });
+  text("WASD đi · E bếp / bàn · R chơi lại", vx + vw - 6 * sc, by - FS * 0.9, { align: "right", color: "rgba(246,236,216,.55)", size: 0.9 });
 }
 
 function frame() {
   requestAnimationFrame(frame);  // đặt trước để lỗi vẽ không làm dừng vòng lặp
-  const [w, h] = fit();
-  ctx.fillStyle = "#10161c"; ctx.fillRect(0, 0, w, h);
+  const [W, H] = fit();
+  ctx.fillStyle = "#140d0a"; ctx.fillRect(0, 0, W, H);
   if (snap) {
-    if (snap.mode === "quan") drawQuan(w, h); else drawGather(w, h);
-    eventLog(w, h);
-    overlay(w, h);
+    b.clearRect(0, 0, BW, BH);
+    let labels = null;
+    if (snap.mode === "quan") labels = drawQuan(); else drawGather();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(buf, vx, vy, BW * sc, BH * sc);
+    if (snap.mode === "quan") hudQuan(labels); else hudGather();
+    eventLog();
+    overlay(W, H);
   } else {
-    text(offline ? "Không kết nối được máy chủ…" : "Đang tải…", w / 2, h / 2, { align: "center", size: 18 });
+    text(offline ? "Không kết nối được máy chủ…" : "Đang tải…", W / 2, H / 2, { align: "center" });
   }
 }
 requestAnimationFrame(frame);
